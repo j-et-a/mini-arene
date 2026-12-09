@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Mini Arène</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  body{margin:0;background:#111;color:#eee;font-family:system-ui,sans-serif;overflow:hidden;touch-action:none;user-select:none}
+  .screen{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px;box-sizing:border-box}
+  .screen.on{display:flex}
+  input,button{font-size:17px;padding:10px 14px;border-radius:8px;border:none;width:260px;box-sizing:border-box}
+  button{background:#4ade80;cursor:pointer;font-weight:bold;color:#111}
+  button.sec{background:#333;color:#eee}
+  .link{background:none;color:#93c5fd;text-decoration:underline;width:auto;padding:4px;font-weight:normal}
+  .row{display:flex;gap:8px}
+  .row input{width:120px;text-transform:uppercase}.row button{width:132px}
+  #msg,#msg2{color:#f87171;min-height:22px;text-align:center;max-width:300px}
+  #board{background:#1e1e2e;border-radius:8px;padding:10px 14px;min-width:240px;font-size:14px;line-height:1.6}
+  #game{display:none;position:fixed;inset:0;align-items:center;justify-content:center}
+  #game.on{display:flex}
+  canvas{display:block;background:#1e1e2e}
+  #hud{position:fixed;top:8px;left:8px;font-size:14px;background:#0009;padding:6px 10px;border-radius:6px;line-height:1.4}
+  #quit{position:fixed;top:8px;right:8px;width:auto;padding:6px 10px;font-size:13px}
+</style>
+</head>
+<body>
+<!-- Écran connexion / inscription -->
+<div id="auth" class="screen on">
+  <h1>⚔️ Mini Arène</h1>
+  <h3 id="authTitle">Connexion</h3>
+  <input id="pseudo" placeholder="Pseudo (12 max)" maxlength="12" style="display:none">
+  <input id="email" type="email" placeholder="Adresse mail" autocomplete="email">
+  <input id="pass" type="password" placeholder="Mot de passe (6 min)" autocomplete="current-password">
+  <button id="authBtn">Se connecter</button>
+  <button id="switchBtn" class="link">Pas de compte ? Inscris-toi</button>
+  <button id="resetBtn" class="link">Mot de passe oublié</button>
+  <div id="msg"></div>
+</div>
+
+<!-- Lobby -->
+<div id="lobby" class="screen">
+  <h1>⚔️ Mini Arène</h1>
+  <div>Salut <b id="hello"></b> 👋</div>
+  <button id="create">Créer une partie</button>
+  <div class="row"><input id="code" placeholder="CODE" maxlength="4"><button id="join">Rejoindre</button></div>
+  <div id="msg2"></div>
+  <div id="board">Chargement du classement...</div>
+  <button id="logout" class="sec">Se déconnecter</button>
+</div>
+
+<div id="game"><canvas id="c"></canvas><div id="hud"></div><button id="quit" class="sec">Quitter</button></div>
+
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import {getAuth,createUserWithEmailAndPassword,signInWithEmailAndPassword,onAuthStateChanged,signOut,sendPasswordResetEmail} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import {getFirestore,doc,setDoc,getDoc,updateDoc,increment,collection,query,orderBy,limit,getDocs,serverTimestamp} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+/* ---------- CONFIG FIREBASE ---------- */
+const firebaseConfig = {
+  apiKey: "AIzaSyCmsDORcNcTCdbVT3aA0j4NDNLBXLAYA-k",
+  authDomain: "mini-arene.firebaseapp.com",
+  projectId: "mini-arene",
+  storageBucket: "mini-arene.firebasestorage.app",
+  messagingSenderId: "777443710582",
+  appId: "1:777443710582:web:aae2afd319ae273b1d3157"
+};
+const fb=initializeApp(firebaseConfig),auth=getAuth(fb),db=getFirestore(fb);
+auth.languageCode='fr';
+
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const show=id=>{for(const s of document.querySelectorAll('.screen'))s.classList.remove('on');$('game').classList.remove('on');$(id).classList.add('on')};
+const ERR={'auth/email-already-in-use':'Cette adresse a déjà un compte','auth/invalid-email':'Adresse mail invalide','auth/weak-password':'Mot de passe trop court (6 min)','auth/invalid-credential':'Email ou mot de passe incorrect','auth/missing-password':'Mets un mot de passe','auth/too-many-requests':'Trop d\'essais, réessaie plus tard','auth/network-request-failed':'Problème de connexion internet'};
+const errMsg=e=>ERR[e.code]||('Erreur : '+(e.code||e.message));
+
+/* ---------- AUTH ---------- */
+let signup=false,profile=null;
+function setMode(s){
+  signup=s;
+  $('authTitle').textContent=s?'Inscription':'Connexion';
+  $('authBtn').textContent=s?'Créer mon compte':'Se connecter';
+  $('switchBtn').textContent=s?'Déjà un compte ? Connecte-toi':'Pas de compte ? Inscris-toi';
+  $('pseudo').style.display=s?'block':'none';
+  $('pass').autocomplete=s?'new-password':'current-password';
+  $('msg').textContent='';
+}
+$('switchBtn').onclick=()=>setMode(!signup);
+$('authBtn').onclick=async()=>{
+  const email=$('email').value.trim(),pass=$('pass').value;
+  $('msg').style.color='#f87171';
+  try{
+    if(signup){
+      const pseudo=$('pseudo').value.trim();
+      if(pseudo.length<2)return $('msg').textContent='Pseudo de 2 caractères minimum';
+      const cred=await createUserWithEmailAndPassword(auth,email,pass);
+      await setDoc(doc(db,'users',cred.user.uid),{pseudo:pseudo.slice(0,12),kills:0,parties:0,created:serverTimestamp()});
+      loadProfile(cred.user);
+    }else{
+      await signInWithEmailAndPassword(auth,email,pass);
+    }
+  }catch(e){$('msg').textContent=errMsg(e)}
+};
+$('pass').addEventListener('keydown',e=>{if(e.key==='Enter')$('authBtn').click()});
+$('resetBtn').onclick=async()=>{
+  const email=$('email').value.trim();
+  if(!email)return $('msg').textContent='Tape ton adresse mail d\'abord';
+  try{await sendPasswordResetEmail(auth,email);$('msg').style.color='#4ade80';$('msg').textContent='Mail de réinitialisation envoyé (regarde les spams)'}
+  catch(e){$('msg').textContent=errMsg(e)}
+};
+$('logout').onclick=()=>signOut(auth);
+
+async function loadProfile(user){
+  const snap=await getDoc(doc(db,'users',user.uid));
+  if(!snap.exists())return; // inscription en cours, setDoc va suivre
+  profile={uid:user.uid,...snap.data()};
+  $('hello').textContent=profile.pseudo;
+  show('lobby');loadBoard();
+}
+onAuthStateChanged(auth,user=>{
+  if(user)loadProfile(user);
+  else{profile=null;show('auth')}
+});
+
+async function loadBoard(){
+  try{
+    const q=query(collection(db,'users'),orderBy('kills','desc'),limit(10));
+    const rows=(await getDocs(q)).docs.map((d,i)=>`${i+1}. ${esc(d.data().pseudo)} — ${d.data().kills} kills`);
+    $('board').innerHTML='<b>🏆 Classement</b><br>'+(rows.join('<br>')||'Personne encore');
+  }catch(e){$('board').textContent='Classement indisponible'}
+}
+
+/* ---------- JEU ---------- */
+const W=800,H=500,R=16,SPEED=220,BSPEED=520,RELOAD=0.3,MAXHP=3,PREFIX='miniarene-';
+const COLORS=['#f87171','#60a5fa','#facc15','#a78bfa','#34d399','#fb923c','#f472b6','#22d3ee'];
+const cv=$('c'),ctx=cv.getContext('2d');
+let peer,isHost=false,myId,code,hostConn,scale=1,running=false,timers=[];
+let conns={},players={},bullets=[],inputs={},colorIdx=0,lastScore=0;
+const me={dx:0,dy:0,ang:0,shoot:false};
+const keys={};let aimX=W/2,aimY=H/2,mouseDown=false,joy=null,shootTouch=null;
+
+function rndCode(){const a='ABCDEFGHJKLMNPQRSTUVWXYZ';let s='';for(let i=0;i<4;i++)s+=a[Math.random()*a.length|0];return s}
+function spawn(p){p.x=R+Math.random()*(W-2*R);p.y=R+Math.random()*(H-2*R);p.hp=MAXHP}
+function addPlayer(id,name){
+  const p={id,name,color:COLORS[colorIdx++%COLORS.length],score:0,ang:0,cd:0};
+  spawn(p);players[id]=p;inputs[id]={dx:0,dy:0,ang:0,shoot:false};
+}
+function resetGame(){
+  for(const t of timers)clearInterval(t);timers=[];
+  if(peer)peer.destroy();peer=null;hostConn=null;
+  isHost=false;running=false;conns={};players={};bullets=[];inputs={};colorIdx=0;lastScore=0;
+}
+function backToLobby(txt){resetGame();show('lobby');$('msg2').textContent=txt||'';loadBoard()}
+$('quit').onclick=()=>backToLobby();
+
+$('create').onclick=()=>{
+  resetGame();code=rndCode();isHost=true;$('msg2').textContent='Création...';
+  peer=new Peer(PREFIX+code);
+  peer.on('open',id=>{myId=id;addPlayer(myId,profile.pseudo);start()});
+  peer.on('connection',c=>{
+    c.on('data',d=>{
+      if(d.t==='hello'&&!players[c.peer]){addPlayer(c.peer,String(d.name).slice(0,12));conns[c.peer]=c}
+      else if(d.t==='in')inputs[c.peer]=d.i;
+    });
+    c.on('close',()=>{delete players[c.peer];delete inputs[c.peer];delete conns[c.peer]});
+  });
+  peer.on('error',e=>$('msg2').textContent=e.type==='unavailable-id'?'Code déjà pris, réessaie':'Erreur : '+e.type);
+};
+
+$('join').onclick=()=>{
+  const c=$('code').value.trim().toUpperCase();
+  if(c.length!==4)return $('msg2').textContent='Le code fait 4 lettres';
+  resetGame();code=c;$('msg2').textContent='Connexion...';
+  peer=new Peer();
+  peer.on('open',id=>{
+    myId=id;
+    hostConn=peer.connect(PREFIX+code);
+    hostConn.on('open',()=>{hostConn.send({t:'hello',name:profile.pseudo});start()});
+    hostConn.on('data',d=>{if(d.t==='st'){players=d.p;bullets=d.b}});
+    hostConn.on('close',()=>{if(running)backToLobby("L'hôte a quitté la partie")});
+  });
+  peer.on('error',e=>$('msg2').textContent=e.type==='peer-unavailable'?'Partie introuvable':'Erreur : '+e.type);
+};
+
+function start(){
+  $('msg2').textContent='';
+  for(const s of document.querySelectorAll('.screen'))s.classList.remove('on');
+  $('game').classList.add('on');running=true;
+  updateDoc(doc(db,'users',profile.uid),{parties:increment(1)}).catch(()=>{});
+  resize();
+  if(isHost){
+    timers.push(setInterval(()=>{
+      const st={t:'st',p:players,b:bullets.map(b=>({x:b.x|0,y:b.y|0}))};
+      for(const id in conns)if(conns[id].open)conns[id].send(st);
+    },50));
+  }else{
+    timers.push(setInterval(()=>{if(hostConn&&hostConn.open)hostConn.send({t:'in',i:me})},33));
+  }
+  // Sauvegarde des kills toutes les 3 s
+  timers.push(setInterval(saveKills,3000));
+}
+function saveKills(){
+  const p=players[myId];if(!p)return;
+  const d=p.score-lastScore;
+  if(d>0){lastScore=p.score;updateDoc(doc(db,'users',profile.uid),{kills:increment(d)}).catch(()=>{})}
+}
+
+function update(dt){
+  inputs[myId]={...me};
+  for(const id in players){
+    const p=players[id],i=inputs[id]||{};
+    let dx=+i.dx||0,dy=+i.dy||0;const l=Math.hypot(dx,dy);if(l>1){dx/=l;dy/=l}
+    p.x=Math.max(R,Math.min(W-R,p.x+dx*SPEED*dt));
+    p.y=Math.max(R,Math.min(H-R,p.y+dy*SPEED*dt));
+    p.ang=+i.ang||0;p.cd-=dt;
+    if(i.shoot&&p.cd<=0){
+      p.cd=RELOAD;
+      const c=Math.cos(p.ang),s=Math.sin(p.ang);
+      bullets.push({x:p.x+c*R,y:p.y+s*R,vx:c*BSPEED,vy:s*BSPEED,o:id,life:1.5});
+    }
+  }
+  bullets=bullets.filter(b=>{
+    b.x+=b.vx*dt;b.y+=b.vy*dt;b.life-=dt;
+    if(b.life<=0||b.x<0||b.x>W||b.y<0||b.y>H)return false;
+    for(const id in players){
+      if(id===b.o)continue;
+      const p=players[id];
+      if(Math.hypot(p.x-b.x,p.y-b.y)<R+4){
+        p.hp--;
+        if(p.hp<=0){spawn(p);if(players[b.o])players[b.o].score++}
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+/* ---------- INPUTS ---------- */
+addEventListener('keydown',e=>{if(running)keys[e.key.toLowerCase()]=true});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+const toWorld=(cx,cy)=>{const r=cv.getBoundingClientRect();return[(cx-r.left)/scale,(cy-r.top)/scale]};
+cv.addEventListener('mousemove',e=>[aimX,aimY]=toWorld(e.clientX,e.clientY));
+cv.addEventListener('mousedown',()=>mouseDown=true);
+addEventListener('mouseup',()=>mouseDown=false);
+cv.addEventListener('touchstart',e=>{
+  e.preventDefault();
+  for(const t of e.changedTouches){
+    if(t.clientX<innerWidth/2&&!joy)joy={id:t.identifier,ox:t.clientX,oy:t.clientY,dx:0,dy:0};
+    else if(shootTouch===null){shootTouch=t.identifier;[aimX,aimY]=toWorld(t.clientX,t.clientY)}
+  }
+},{passive:false});
+cv.addEventListener('touchmove',e=>{
+  e.preventDefault();
+  for(const t of e.changedTouches){
+    if(joy&&t.identifier===joy.id){joy.dx=(t.clientX-joy.ox)/50;joy.dy=(t.clientY-joy.oy)/50}
+    else if(t.identifier===shootTouch)[aimX,aimY]=toWorld(t.clientX,t.clientY);
+  }
+},{passive:false});
+cv.addEventListener('touchend',e=>{
+  for(const t of e.changedTouches){
+    if(joy&&t.identifier===joy.id)joy=null;
+    if(t.identifier===shootTouch)shootTouch=null;
+  }
+});
+function readInput(){
+  const k=n=>keys[n]?1:0;
+  me.dx=k('d')+k('arrowright')-k('q')-k('a')-k('arrowleft');
+  me.dy=k('s')+k('arrowdown')-k('z')-k('w')-k('arrowup');
+  if(joy){me.dx=joy.dx;me.dy=joy.dy}
+  const p=players[myId];
+  if(p)me.ang=Math.atan2(aimY-p.y,aimX-p.x);
+  me.shoot=mouseDown||shootTouch!==null||!!keys[' '];
+}
+
+/* ---------- RENDU ---------- */
+function resize(){scale=Math.min(innerWidth/W,innerHeight/H);cv.width=W*scale;cv.height=H*scale}
+addEventListener('resize',resize);
+function draw(){
+  ctx.setTransform(scale,0,0,scale,0,0);
+  ctx.fillStyle='#1e1e2e';ctx.fillRect(0,0,W,H);
+  ctx.strokeStyle='#ffffff10';ctx.lineWidth=1;
+  for(let x=0;x<W;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+  for(let y=0;y<H;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+  ctx.fillStyle='#fff';
+  for(const b of bullets){ctx.beginPath();ctx.arc(b.x,b.y,4,0,7);ctx.fill()}
+  for(const id in players){
+    const p=players[id];
+    ctx.strokeStyle=p.color;ctx.lineWidth=6;
+    ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x+Math.cos(p.ang)*(R+10),p.y+Math.sin(p.ang)*(R+10));ctx.stroke();
+    ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,R,0,7);ctx.fill();
+    if(id===myId){ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke()}
+    ctx.fillStyle='#fff';ctx.font='12px sans-serif';ctx.textAlign='center';
+    ctx.fillText(p.name,p.x,p.y-R-12);
+    for(let h=0;h<MAXHP;h++){ctx.fillStyle=h<p.hp?'#4ade80':'#444';ctx.fillRect(p.x-15+h*11,p.y+R+6,9,4)}
+  }
+  const board=Object.values(players).sort((a,b)=>b.score-a.score)
+    .map(p=>`<span style="color:${p.color}">●</span> ${esc(p.name)} : ${p.score}`).join('<br>');
+  $('hud').innerHTML=`Code : <b>${code}</b><br>${board}`;
+}
+let last=performance.now();
+function loop(t){
+  const dt=Math.min((t-last)/1000,0.05);last=t;
+  if(running){readInput();if(isHost)update(dt);draw()}
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
