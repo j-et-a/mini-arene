@@ -31,7 +31,7 @@
   <h3 id="authTitle">Connexion</h3>
   <input id="pseudo" placeholder="Pseudo (12 max)" maxlength="12" style="display:none">
   <input id="email" type="email" placeholder="Adresse mail" autocomplete="email">
-  <input id="pass" type="password" placeholder="Mot de passe (6 min)" autocomplete="current-password">
+  <input id="pass" type="password" placeholder="Mot de passe" autocomplete="current-password">
   <button id="authBtn">Se connecter</button>
   <button id="switchBtn" class="link">Pas de compte ? Inscris-toi</button>
   <button id="resetBtn" class="link">Mot de passe oublié</button>
@@ -71,10 +71,15 @@ auth.languageCode='fr';
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const show=id=>{for(const s of document.querySelectorAll('.screen'))s.classList.remove('on');$('game').classList.remove('on');$(id).classList.add('on')};
-const ERR={'auth/email-already-in-use':'Cette adresse a déjà un compte','auth/invalid-email':'Adresse mail invalide','auth/weak-password':'Mot de passe trop court (6 min)','auth/invalid-credential':'Email ou mot de passe incorrect','auth/missing-password':'Mets un mot de passe','auth/too-many-requests':'Trop d\'essais, réessaie plus tard','auth/network-request-failed':'Problème de connexion internet'};
+const ERR={'auth/email-already-in-use':'Cette adresse a déjà un compte','auth/invalid-email':'Adresse mail invalide','auth/weak-password':'Mot de passe refusé','auth/invalid-credential':'Email ou mot de passe incorrect','auth/missing-password':'Mets un mot de passe','auth/too-many-requests':'Trop d\'essais, réessaie plus tard','auth/network-request-failed':'Problème de connexion internet'};
 const errMsg=e=>ERR[e.code]||('Erreur : '+(e.code||e.message));
 
 /* ---------- AUTH ---------- */
+// Firebase impose 6 caractères min : on hache le mot de passe pour accepter n'importe quelle longueur
+async function derive(p){
+  const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('mini-arene:'+p));
+  return [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
 let signup=false,profile=null;
 function setMode(s){
   signup=s;
@@ -87,9 +92,11 @@ function setMode(s){
 }
 $('switchBtn').onclick=()=>setMode(!signup);
 $('authBtn').onclick=async()=>{
-  const email=$('email').value.trim(),pass=$('pass').value;
+  const email=$('email').value.trim(),raw=$('pass').value;
   $('msg').style.color='#f87171';
+  if(!raw)return $('msg').textContent='Mets un mot de passe';
   try{
+    const pass=await derive(raw);
     if(signup){
       const pseudo=$('pseudo').value.trim();
       if(pseudo.length<2)return $('msg').textContent='Pseudo de 2 caractères minimum';
@@ -97,7 +104,12 @@ $('authBtn').onclick=async()=>{
       await setDoc(doc(db,'users',cred.user.uid),{pseudo:pseudo.slice(0,12),kills:0,parties:0,created:serverTimestamp()});
       loadProfile(cred.user);
     }else{
-      await signInWithEmailAndPassword(auth,email,pass);
+      try{await signInWithEmailAndPassword(auth,email,pass)}
+      catch(e){
+        // mot de passe choisi via « mot de passe oublié » (page Firebase) : non haché
+        if(raw.length>=6&&e.code==='auth/invalid-credential')await signInWithEmailAndPassword(auth,email,raw);
+        else throw e;
+      }
     }
   }catch(e){$('msg').textContent=errMsg(e)}
 };
